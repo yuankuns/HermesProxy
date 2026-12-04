@@ -368,9 +368,9 @@ public partial class WorldSocket : SocketBase, BnetServices.INetwork
             case Opcode.CMSG_PING:
                 Ping ping = new(packet);
                 ping.Read();
-                if (_connectType == ConnectionType.Realm && GetSession().WorldClient != null && GetSession().WorldClient!.IsConnected() && GetSession().WorldClient!.IsAuthenticated())
-                    GetSession().WorldClient!.SendPing(ping.Serial, ping.Latency);
-                else
+                // Reply on the modern socket when the legacy connection is not due for a ping.
+                if (_connectType != ConnectionType.Realm ||
+                    GetSession().WorldClient?.TrySendPing(ping.Serial, ping.Latency) != true)
                     HandlePing(ping);
                 break;
             case Opcode.CMSG_AUTH_SESSION:

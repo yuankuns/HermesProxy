@@ -60,6 +60,8 @@ public partial class WorldClient
     // Built alongside _globalSession in ConnectToWorldServer; the ctor runs before a session exists.
     SessionContext _sessionContext;
     readonly Lock _sendLock = new();
+    readonly Lock _pingLock = new();
+    long? _lastLegacyPing;
     Timer? _keepAliveTimer;
     uint _keepAlivePingSerial;
     const int KeepAliveIntervalMs = 30_000;
@@ -902,32 +904,47 @@ public partial class WorldClient
         }
     }
 
-    public void SendPing(uint ping, uint latency)
+    public bool TrySendPing(uint ping, uint latency)
     {
-        if (!IsConnected() || _isSuccessful == false)
-            return;
+        lock (_pingLock)
+        {
+            if (_closing || !IsConnected() || !IsAuthenticated())
+                return false;
 
-        WorldPacket packet = new WorldPacket(Opcode.CMSG_PING);
-        packet.WriteUInt32(ping);
-        packet.WriteUInt32(latency);
-        SendPacket(packet);
+            // Client pings and keepalives share the legacy connection's cadence.
+            if (_lastLegacyPing is long lastPing &&
+                Stopwatch.GetElapsedTime(lastPing) < TimeSpan.FromMilliseconds(KeepAliveIntervalMs))
+                return false;
+
+            WorldPacket packet = new WorldPacket(Opcode.CMSG_PING);
+            packet.WriteUInt32(ping);
+            packet.WriteUInt32(latency);
+            SendPacket(packet);
+            _lastLegacyPing = Stopwatch.GetTimestamp();
+            _keepAliveTimer?.Change(KeepAliveIntervalMs, KeepAliveIntervalMs);
+            return true;
+        }
     }
 
     private void StartKeepAliveTimer()
     {
-        _keepAliveTimer = new Timer(SendKeepAlivePing, null, KeepAliveIntervalMs, KeepAliveIntervalMs);
+        lock (_pingLock)
+            _keepAliveTimer ??= new Timer(SendKeepAlivePing, null, KeepAliveIntervalMs, KeepAliveIntervalMs);
     }
 
     private void StopKeepAliveTimer()
     {
-        _keepAliveTimer?.Dispose();
-        _keepAliveTimer = null;
+        lock (_pingLock)
+        {
+            _keepAliveTimer?.Dispose();
+            _keepAliveTimer = null;
+        }
     }
 
     private void SendKeepAlivePing(object? state)
     {
         uint serial = Interlocked.Increment(ref _keepAlivePingSerial);
-        SendPing(serial | 0x80000000, 0);
+        TrySendPing(serial | 0x80000000, 0);
     }
 
 }
